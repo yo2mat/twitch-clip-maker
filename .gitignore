@@ -1,0 +1,11 @@
+# Fichiers vidéo et données générées (personnelles, volumineuses)
+vods/
+clips/
+clip fini/
+highlights.json
+*.mp4
+*.ts
+
+# Cache Python
+__pycache__/
+*.pyc
