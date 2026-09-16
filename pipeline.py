@@ -45,10 +45,19 @@ def main():
                                    help="Taille de la fenêtre d'analyse audio, en secondes")
     groupe_detection.add_argument("--espacement-min", type=float, default=30.0,
                                    help="Écart minimum (en secondes) entre deux pics détectés")
-    groupe_detection.add_argument("--marge-avant", type=float, default=5.0,
-                                   help="Marge (en secondes) gardée avant chaque pic")
-    groupe_detection.add_argument("--marge-apres", type=float, default=25.0,
-                                   help="Marge (en secondes) gardée après chaque pic")
+    groupe_detection.add_argument("--marge-avant", type=float, default=4.0,
+                                   help="Marge de contexte fixe (en secondes) ajoutée avant le moment fort")
+    groupe_detection.add_argument("--marge-apres", type=float, default=5.0,
+                                   help="Marge de contexte fixe (en secondes) ajoutée après le moment fort")
+    groupe_detection.add_argument("--marge-soutien", type=float, default=6.0,
+                                   help="Écart (en dB) sous --seuil-db qui compte encore comme 'ça reste fort' : "
+                                        "détermine jusqu'où le clip s'étend autour du pic (durée variable)")
+    groupe_detection.add_argument("--tolerance-creux", type=float, default=3.0,
+                                   help="Durée max (en secondes) d'un creux de volume toléré sans couper l'extension")
+    groupe_detection.add_argument("--duree-min", type=float, default=30.0,
+                                   help="Durée minimum garantie par clip")
+    groupe_detection.add_argument("--duree-max", type=float, default=90.0,
+                                   help="Durée maximum d'un clip (recentré sur le pic au-delà)")
 
     args = parser.parse_args()
 
@@ -64,6 +73,10 @@ def main():
             espacement_min_s=args.espacement_min,
             marge_avant_s=args.marge_avant,
             marge_apres_s=args.marge_apres,
+            marge_soutien_db=args.marge_soutien,
+            tolerance_creux_s=args.tolerance_creux,
+            duree_min_s=args.duree_min,
+            duree_max_s=args.duree_max,
             fichier_sortie="highlights.json",
         )
 

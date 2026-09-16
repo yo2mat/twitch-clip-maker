@@ -1,2 +1,5 @@
 twitch-dl>=3.0
 faster-whisper>=1.0
+opencv-python>=4.9
+mediapipe>=0.10
+numpy>=1.26

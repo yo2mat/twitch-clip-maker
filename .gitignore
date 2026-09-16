@@ -2,9 +2,15 @@
 vods/
 clips/
 clip fini/
+clips_tries/
+clips_montes/
+archive_vod_*/
 highlights.json
+tri_clips.md
 *.mp4
 *.ts
+*.ass
+*.log
 
 # Cache Python
 __pycache__/

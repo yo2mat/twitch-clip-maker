@@ -9,8 +9,13 @@ Principe :
   3. Parmi les candidates, on garde les pics les plus forts en respectant un
      espacement minimum entre eux (--espacement-min), pour éviter de garder
      plusieurs fois le même moment.
-  4. Pour chaque pic gardé, on définit un clip = [pic - marge_avant, pic + marge_apres].
-     Les clips qui se chevauchent sont fusionnés en un seul.
+  4. Pour chaque pic gardé, le clip s'étend tant que le son reste fort autour du
+     pic (--marge-soutien, avec une petite tolérance aux courts creux via
+     --tolerance-creux), puis une marge de contexte fixe est ajoutée de chaque
+     côté (--marge-avant/--marge-apres). La durée est donc variable et suit la
+     durée réelle du moment fort, entre un plancher (--duree-min) et un
+     plafond (--duree-max). Les clips qui se chevauchent sont fusionnés en un
+     seul.
 
 Utilisable seul :
     python detecter_highlights.py vods/vod.mp4 --sortie highlights.json
@@ -19,6 +24,7 @@ Ou importé par pipeline.py via detecter_highlights().
 """
 
 import argparse
+import bisect
 import json
 import re
 import subprocess
@@ -124,12 +130,72 @@ def _selectionner_pics(points, seuil_db, espacement_min_s):
     return sorted(pics_gardes)
 
 
-def _construire_intervalles(pics, marge_avant_s, marge_apres_s, duree_totale_s):
-    """Transforme chaque pic en intervalle [debut, fin], puis fusionne les intervalles qui se chevauchent."""
+def _etendre_sur_soutien(points, temps_points, temps_pic, seuil_soutien, tolerance_creux_s, taille_fenetre_s):
+    """Part du pic et s'étend vers l'avant et l'arrière tant que le niveau audio reste
+    au-dessus de `seuil_soutien` (= le moment reste "fort"), en tolérant de courts
+    creux (silence bref, respiration, rire qui retombe puis repart) sans couper
+    immédiatement. Retourne (debut, fin) du coeur sonore du moment, avant marges."""
+    idx = bisect.bisect_left(temps_points, temps_pic)
+    if idx >= len(points):
+        idx = len(points) - 1
+    elif idx > 0 and abs(temps_points[idx - 1] - temps_pic) <= abs(temps_points[idx] - temps_pic):
+        idx -= 1
+
+    tolerance_fenetres = max(1, round(tolerance_creux_s / taille_fenetre_s))
+
+    i, creux = idx, 0
+    while i > 0:
+        if points[i - 1][1] >= seuil_soutien:
+            creux = 0
+        else:
+            creux += 1
+            if creux > tolerance_fenetres:
+                break
+        i -= 1
+
+    j, creux = idx, 0
+    while j < len(points) - 1:
+        if points[j + 1][1] >= seuil_soutien:
+            creux = 0
+        else:
+            creux += 1
+            if creux > tolerance_fenetres:
+                break
+        j += 1
+
+    return points[i][0], points[j][0]
+
+
+def _construire_intervalles(pics, points, marge_avant_s, marge_apres_s, duree_totale_s,
+                             seuil_soutien, tolerance_creux_s, taille_fenetre_s,
+                             duree_min_s=0.0, duree_max_s=None):
+    """Transforme chaque pic en intervalle [debut, fin] dont la durée suit le temps
+    pendant lequel le son reste fort autour du pic (+ une petite marge de contexte
+    fixe de chaque côté), puis fusionne les intervalles qui se chevauchent.
+    `duree_min_s`/`duree_max_s` bornent le résultat : un pic isolé et bref est
+    rallongé jusqu'au plancher, un moment qui reste fort très longtemps est recentré
+    et coupé au plafond plutôt que de produire un clip démesuré."""
+    temps_points = [t for t, _ in points]
+
     intervalles = []
     for pic in pics:
-        debut = max(0.0, pic - marge_avant_s)
-        fin = min(duree_totale_s, pic + marge_apres_s)
+        coeur_debut, coeur_fin = _etendre_sur_soutien(
+            points, temps_points, pic, seuil_soutien, tolerance_creux_s, taille_fenetre_s
+        )
+        debut = max(0.0, coeur_debut - marge_avant_s)
+        fin = min(duree_totale_s, coeur_fin + marge_apres_s)
+
+        if duree_max_s and (fin - debut) > duree_max_s:
+            debut = max(0.0, pic - duree_max_s / 2)
+            fin = min(duree_totale_s, debut + duree_max_s)
+            debut = max(0.0, fin - duree_max_s)
+
+        manque = duree_min_s - (fin - debut)
+        if manque > 0:
+            fin = min(duree_totale_s, fin + manque)
+            manque = duree_min_s - (fin - debut)
+        if manque > 0:
+            debut = max(0.0, debut - manque)
         intervalles.append([debut, fin])
 
     intervalles.sort(key=lambda i: i[0])
@@ -139,12 +205,24 @@ def _construire_intervalles(pics, marge_avant_s, marge_apres_s, duree_totale_s):
             fusionnes[-1][1] = max(fusionnes[-1][1], fin)
         else:
             fusionnes.append([debut, fin])
+
+    if duree_max_s:
+        for intervalle in fusionnes:
+            debut, fin = intervalle
+            if fin - debut > duree_max_s:
+                centre = (debut + fin) / 2
+                nouveau_debut = max(0.0, centre - duree_max_s / 2)
+                nouveau_fin = min(duree_totale_s, nouveau_debut + duree_max_s)
+                nouveau_debut = max(0.0, nouveau_fin - duree_max_s)
+                intervalle[0], intervalle[1] = nouveau_debut, nouveau_fin
+
     return fusionnes
 
 
 def detecter_highlights(chemin_video, seuil_db=-20.0, taille_fenetre_s=1.0,
-                         espacement_min_s=30.0, marge_avant_s=5.0, marge_apres_s=25.0,
-                         fichier_sortie=None):
+                         espacement_min_s=30.0, marge_avant_s=4.0, marge_apres_s=5.0,
+                         marge_soutien_db=6.0, tolerance_creux_s=3.0,
+                         duree_min_s=30.0, duree_max_s=90.0, fichier_sortie=None):
     """
     Analyse `chemin_video` et retourne la liste des moments forts sous forme de
     dicts {"debut": ..., "fin": ...} (secondes). Écrit aussi le résultat en JSON
@@ -152,7 +230,8 @@ def detecter_highlights(chemin_video, seuil_db=-20.0, taille_fenetre_s=1.0,
     """
     print(f"[i] Vidéo : {chemin_video}")
     print(f"[i] Réglages : seuil={seuil_db}dB  fenêtre={taille_fenetre_s}s  "
-          f"espacement_min={espacement_min_s}s  marges=-{marge_avant_s}s/+{marge_apres_s}s")
+          f"espacement_min={espacement_min_s}s  marges=-{marge_avant_s}s/+{marge_apres_s}s  "
+          f"soutien={seuil_db - marge_soutien_db}dB  durée={duree_min_s}-{duree_max_s}s")
 
     duree = _duree_video(chemin_video)
     points = _mesurer_volume_par_fenetre(chemin_video, taille_fenetre_s)
@@ -168,7 +247,11 @@ def detecter_highlights(chemin_video, seuil_db=-20.0, taille_fenetre_s=1.0,
                 json.dump([], f)
         return []
 
-    moments = [{"debut": d, "fin": f} for d, f in _construire_intervalles(pics, marge_avant_s, marge_apres_s, duree)]
+    seuil_soutien = seuil_db - marge_soutien_db
+    moments = [{"debut": d, "fin": f} for d, f in
+               _construire_intervalles(pics, points, marge_avant_s, marge_apres_s, duree,
+                                        seuil_soutien, tolerance_creux_s, taille_fenetre_s,
+                                        duree_min_s, duree_max_s)]
 
     print(f"[OK] {len(moments)} moment(s) fort(s) détecté(s) sur {len(pics)} pic(s) audio.")
     for i, m in enumerate(moments, start=1):
@@ -194,10 +277,23 @@ def main():
                          help="Taille de la fenêtre d'analyse, en secondes")
     parser.add_argument("--espacement-min", type=float, default=30.0,
                          help="Écart minimum (en secondes) entre deux pics détectés")
-    parser.add_argument("--marge-avant", type=float, default=5.0,
-                         help="Marge (en secondes) gardée avant chaque pic")
-    parser.add_argument("--marge-apres", type=float, default=25.0,
-                         help="Marge (en secondes) gardée après chaque pic")
+    parser.add_argument("--marge-avant", type=float, default=4.0,
+                         help="Marge de contexte fixe (en secondes) ajoutée avant le moment fort détecté")
+    parser.add_argument("--marge-apres", type=float, default=5.0,
+                         help="Marge de contexte fixe (en secondes) ajoutée après le moment fort détecté")
+    parser.add_argument("--marge-soutien", type=float, default=6.0,
+                         help="Écart (en dB) en dessous de --seuil-db qui compte encore comme 'ça reste fort' : "
+                              "le clip s'étend tant que le niveau audio autour du pic reste au-dessus de "
+                              "(seuil - marge-soutien), donnant une durée variable selon le moment")
+    parser.add_argument("--tolerance-creux", type=float, default=3.0,
+                         help="Durée max (en secondes) d'un creux de volume toléré sans arrêter l'extension "
+                              "(évite de couper sur une respiration ou un bref silence au milieu d'un rire)")
+    parser.add_argument("--duree-min", type=float, default=30.0,
+                         help="Durée minimum garantie par clip (rallongé si le moment fort est trop court "
+                              "ou trop près du début/de la fin de la vidéo)")
+    parser.add_argument("--duree-max", type=float, default=90.0,
+                         help="Durée maximum d'un clip (recentré sur le pic et coupé à ce plafond si le "
+                              "son reste fort plus longtemps que ça)")
     parser.add_argument("--sortie", default="highlights.json",
                          help="Fichier JSON dans lequel écrire les timestamps détectés")
     args = parser.parse_args()
@@ -210,6 +306,10 @@ def main():
             espacement_min_s=args.espacement_min,
             marge_avant_s=args.marge_avant,
             marge_apres_s=args.marge_apres,
+            marge_soutien_db=args.marge_soutien,
+            tolerance_creux_s=args.tolerance_creux,
+            duree_min_s=args.duree_min,
+            duree_max_s=args.duree_max,
             fichier_sortie=args.sortie,
         )
     except ErreurPipeline as e:

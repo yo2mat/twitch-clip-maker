@@ -21,10 +21,10 @@ def _chemins_secours_windows(nom_exe):
     (typiquement juste après une installation via winget, avant d'avoir redémarré le terminal).
     """
     motifs = [
-        os.path.expandvars(r"%LOCALAPPDATA%\Microsoft\WinGet\Packages\**\%s.exe" % nom_exe),
-        os.path.expandvars(r"%ProgramFiles%\ffmpeg\bin\%s.exe" % nom_exe),
-        os.path.expandvars(r"%ProgramFiles(x86)%\ffmpeg\bin\%s.exe" % nom_exe),
-        r"C:\ffmpeg\bin\%s.exe" % nom_exe,
+        os.path.expandvars(r"%LOCALAPPDATA%\Microsoft\WinGet\Packages") + rf"\**\{nom_exe}.exe",
+        os.path.expandvars(r"%ProgramFiles%\ffmpeg\bin") + f"\\{nom_exe}.exe",
+        os.path.expandvars(r"%ProgramFiles(x86)%\ffmpeg\bin") + f"\\{nom_exe}.exe",
+        rf"C:\ffmpeg\bin\{nom_exe}.exe",
     ]
     for motif in motifs:
         trouves = glob.glob(motif, recursive=True)
@@ -61,6 +61,24 @@ def verifier_ffmpeg():
             "et l'ajouter au PATH."
         )
     return ffmpeg, ffprobe
+
+
+# Repli si `pip install demucs` a échoué dans l'environnement principal : sous Windows,
+# le Python du Microsoft Store installe dans un chemin déjà long, et les fichiers internes
+# de Torch peuvent dépasser la limite de longueur de chemin (WinError 206). La solution qui
+# marche à coup sûr est un venv dédié à la racine du disque :
+#     python -m venv C:\venv-clipmaker
+#     C:\venv-clipmaker\Scripts\pip install demucs
+CHEMIN_DEMUCS_REPLI = r"C:\venv-clipmaker\Scripts\demucs.exe"
+
+
+def trouver_demucs():
+    """Trouve l'exécutable demucs (isolation voix/musique), avec repli sur un venv dédié
+    si l'installation a échoué dans l'environnement principal. Retourne None si absent."""
+    chemin = trouver_executable("demucs")
+    if chemin:
+        return chemin
+    return CHEMIN_DEMUCS_REPLI if os.path.exists(CHEMIN_DEMUCS_REPLI) else None
 
 
 def formater_horodatage_fichier(secondes):
